@@ -306,12 +306,12 @@
     <div class="bottom-row">
       <div class="panel">
         <h3>% de extravio e devolução por mês</h3>
-        <p class="hint">Percentual de envios extraviados e devolvidos em relação ao total de cada mês</p>
+        <p class="hint">Base: mês da previsão de entrega ao cliente — % de envios extraviados/devolvidos sobre o total previsto no mês</p>
         <div class="chart-wrap small"><canvas id="chartIssues"></canvas></div>
       </div>
       <div class="panel">
         <h3>OTDA por mês</h3>
-        <p class="hint">% das remessas com primeira tentativa de entrega dentro do prazo</p>
+        <p class="hint">Base: mês da previsão de entrega — % das encomendas entregues com 1ª tentativa dentro do prazo</p>
         <p class="hint" id="issuesNote" style="display:none;color:var(--warn);">Não foi possível calcular o OTDA: o arquivo não tem as colunas de previsão de entrega e/ou primeira tentativa.</p>
         <div class="chart-wrap small"><canvas id="chartOtda"></canvas></div>
       </div>
@@ -519,30 +519,39 @@ function buildReport(data){
   document.getElementById('footerRange').textContent = data.length+' envios · '+fmtDate(first)+' – '+fmtDate(last);
   document.getElementById('genDate').textContent = 'Gerado em '+new Date().toLocaleDateString('pt-BR');
 
-  /* --- monthly aggregation --- */
-  function hasOTDAInputs(d){ return !!(d.dataPrimeiraTentativa && d.dataPrevisao); }
-  function isOnTime(d){ return d.dataPrimeiraTentativa.getTime() <= d.dataPrevisao.getTime(); }
+  /* --- monthly aggregation: volume & frete (base = data de envio) --- */
   const monthMap = {};
   data.forEach(d => {
     const key = d.dataEnvio.getFullYear()+'-'+String(d.dataEnvio.getMonth()+1).padStart(2,'0');
-    if(!monthMap[key]) monthMap[key] = {count:0, frete:0, extravio:0, devolucao:0, otdaBase:0, otdaOnTime:0, y:d.dataEnvio.getFullYear(), m:d.dataEnvio.getMonth()};
+    if(!monthMap[key]) monthMap[key] = {count:0, frete:0, y:d.dataEnvio.getFullYear(), m:d.dataEnvio.getMonth()};
     monthMap[key].count++;
     monthMap[key].frete += d.frete;
-    if(/extravi/i.test(d.status)) monthMap[key].extravio++;
-    if(/devol/i.test(d.status)) monthMap[key].devolucao++;
-    if(hasOTDAInputs(d)){
-      monthMap[key].otdaBase++;
-      if(isOnTime(d)) monthMap[key].otdaOnTime++;
-    }
   });
   const monthKeys = Object.keys(monthMap).sort();
   const monthLabels = monthKeys.map(k => MONTH_NAMES[monthMap[k].m]+'/'+monthMap[k].y.toString().slice(2));
   const monthCounts = monthKeys.map(k => monthMap[k].count);
   const monthFrete = monthKeys.map(k => Math.round(monthMap[k].frete*100)/100);
-  const monthExtravioPct = monthKeys.map(k => monthMap[k].count ? Math.round(monthMap[k].extravio/monthMap[k].count*1000)/10 : 0);
-  const monthDevolucaoPct = monthKeys.map(k => monthMap[k].count ? Math.round(monthMap[k].devolucao/monthMap[k].count*1000)/10 : 0);
-  const monthOtdaPct = monthKeys.map(k => monthMap[k].otdaBase ? Math.round(monthMap[k].otdaOnTime/monthMap[k].otdaBase*1000)/10 : null);
-  const hasOtdaData = data.some(hasOTDAInputs);
+
+  /* --- monthly aggregation: extravio, devolução e OTDA (base = data de previsão de entrega) --- */
+  const monthMapPrev = {};
+  data.forEach(d => {
+    if(!d.dataPrevisao) return;
+    const key = d.dataPrevisao.getFullYear()+'-'+String(d.dataPrevisao.getMonth()+1).padStart(2,'0');
+    if(!monthMapPrev[key]) monthMapPrev[key] = {count:0, extravio:0, devolucao:0, otdaBase:0, otdaOnTime:0, y:d.dataPrevisao.getFullYear(), m:d.dataPrevisao.getMonth()};
+    monthMapPrev[key].count++;
+    if(/extravi/i.test(d.status)) monthMapPrev[key].extravio++;
+    if(/devol/i.test(d.status)) monthMapPrev[key].devolucao++;
+    if(/entregue/i.test(d.status) && d.dataPrimeiraTentativa){
+      monthMapPrev[key].otdaBase++;
+      if(d.dataPrimeiraTentativa.getTime() <= d.dataPrevisao.getTime()) monthMapPrev[key].otdaOnTime++;
+    }
+  });
+  const monthKeysPrev = Object.keys(monthMapPrev).sort();
+  const monthLabelsPrev = monthKeysPrev.map(k => MONTH_NAMES[monthMapPrev[k].m]+'/'+monthMapPrev[k].y.toString().slice(2));
+  const monthExtravioPct = monthKeysPrev.map(k => monthMapPrev[k].count ? Math.round(monthMapPrev[k].extravio/monthMapPrev[k].count*1000)/10 : 0);
+  const monthDevolucaoPct = monthKeysPrev.map(k => monthMapPrev[k].count ? Math.round(monthMapPrev[k].devolucao/monthMapPrev[k].count*1000)/10 : 0);
+  const monthOtdaPct = monthKeysPrev.map(k => monthMapPrev[k].otdaBase ? Math.round(monthMapPrev[k].otdaOnTime/monthMapPrev[k].otdaBase*1000)/10 : null);
+  const hasOtdaData = data.some(d => /entregue/i.test(d.status) && d.dataPrimeiraTentativa && d.dataPrevisao);
 
   /* --- status-based rates --- */
   const total = data.length;
@@ -576,8 +585,8 @@ function buildReport(data){
   renderMonthChart(monthLabels, monthCounts, monthFrete);
   renderModalChart(modalEntries, total);
   renderRegionChart(regionEntries, total);
-  renderIssuesChart(monthLabels, monthExtravioPct, monthDevolucaoPct);
-  renderOtdaChart(monthLabels, monthOtdaPct, hasOtdaData);
+  renderIssuesChart(monthLabelsPrev, monthExtravioPct, monthDevolucaoPct);
+  renderOtdaChart(monthLabelsPrev, monthOtdaPct, hasOtdaData);
 }
 
 /* ===================== CHARTS ===================== */
