@@ -331,8 +331,8 @@
         <div class="chart-wrap small"><canvas id="chartIssues"></canvas></div>
       </div>
       <div class="panel">
-        <h3>OTDA por mês</h3>
-        <p class="hint">Base: mês da previsão de entrega — % das encomendas entregues com 1ª tentativa dentro do prazo</p>
+        <h3 id="otdaTitle">OTDA por mês</h3>
+        <p class="hint" id="otdaHint">Base: mês da previsão de entrega — % das encomendas entregues com 1ª tentativa dentro do prazo</p>
         <p class="hint" id="issuesNote" style="display:none;color:var(--warn);">Não foi possível calcular o OTDA: o arquivo não tem as colunas de previsão de entrega e/ou primeira tentativa.</p>
         <div class="chart-wrap small"><canvas id="chartOtda"></canvas></div>
       </div>
@@ -384,12 +384,13 @@ function normKey(k){
     .replace(/\s+/g,'_');
 }
 const FIELD_ALIASES = {
-  cliente: ['nome_comercial','cliente','nome_cliente','loja'],
+  cliente: ['nome_comercial','cliente','nome_cliente','loja','nome'],
   data_envio: ['data_envio','data_de_envio','data_criacao'],
   preco_frete: ['preco_frete','valor_frete','frete','preco_do_frete'],
   status: ['status','status_envio','situacao'],
   uf: ['uf','estado','uf_destino'],
   servico_envio: ['servico_envio','servico','modalidade','tipo_servico'],
+  data_entrega: ['data_entrega','data_de_entrega','data_entregue'],
   data_previsao: ['data_previsao_entrega_cliente','data_previsao_entrega','data_prevista','previsao_entrega'],
   data_primeira_tentativa: ['data_primeira_tentativa_entrega','data_primeira_tentativa','primeira_tentativa_entrega','primeira_tentativa']
 };
@@ -418,7 +419,16 @@ function toNumber(v){
 }
 function parseDate(v){
   if(!v) return null;
-  if(v instanceof Date) return v;
+  if(v instanceof Date){
+    if(isNaN(v.getTime())) return null;
+    // normaliza para o dia local (evita deslocamento de fuso vindo do Excel)
+    const n = new Date(v.getTime()+12*3600*1000);
+    return new Date(n.getFullYear(), n.getMonth(), n.getDate());
+  }
+  if(typeof v==='number'){ // serial do Excel
+    const u = new Date(Math.round((v-25569)*86400*1000));
+    return new Date(u.getUTCFullYear(), u.getUTCMonth(), u.getUTCDate());
+  }
   const s = v.toString().trim();
   let m = s.match(/^(\d{4})-(\d{2})-(\d{2})/);
   if(m) return new Date(+m[1], +m[2]-1, +m[3]);
@@ -484,7 +494,7 @@ function handleFile(file){
     const reader = new FileReader();
     reader.onload = e => {
       try{
-        const wb = XLSX.read(e.target.result, {type:'array'});
+        const wb = XLSX.read(e.target.result, {type:'array', cellDates:true});
         const sheet = wb.Sheets[wb.SheetNames[0]];
         const rows = XLSX.utils.sheet_to_json(sheet, {defval:''});
         processRows(rows, file.name);
@@ -517,6 +527,7 @@ function processRows(rows, filename){
     status: (map.status ? r[map.status] : '').toString().trim(),
     uf: (map.uf ? r[map.uf] : '').toString().trim().toUpperCase(),
     servico: (map.servico_envio ? r[map.servico_envio] : '').toString().trim(),
+    dataEntrega: map.data_entrega ? parseDate(r[map.data_entrega]) : null,
     dataPrevisao: map.data_previsao ? parseDate(r[map.data_previsao]) : null,
     dataPrimeiraTentativa: map.data_primeira_tentativa ? parseDate(r[map.data_primeira_tentativa]) : null
   })).filter(r => r.dataEnvio);
@@ -571,13 +582,18 @@ function buildReport(data){
   data.forEach(d => {
     if(!d.dataPrevisao) return;
     const key = d.dataPrevisao.getFullYear()+'-'+String(d.dataPrevisao.getMonth()+1).padStart(2,'0');
-    if(!monthMapPrev[key]) monthMapPrev[key] = {count:0, extravio:0, devolucao:0, otdaBase:0, otdaOnTime:0, y:d.dataPrevisao.getFullYear(), m:d.dataPrevisao.getMonth()};
+    if(!monthMapPrev[key]) monthMapPrev[key] = {count:0, extravio:0, devolucao:0, otdaBase:0, otdaOnTime:0, atrasoBase:0, atrasoLate:0, y:d.dataPrevisao.getFullYear(), m:d.dataPrevisao.getMonth()};
     monthMapPrev[key].count++;
     if(/extravi/i.test(d.status)) monthMapPrev[key].extravio++;
     if(/devol/i.test(d.status)) monthMapPrev[key].devolucao++;
     if(/entregue/i.test(d.status) && d.dataPrimeiraTentativa){
       monthMapPrev[key].otdaBase++;
       if(d.dataPrimeiraTentativa.getTime() <= d.dataPrevisao.getTime()) monthMapPrev[key].otdaOnTime++;
+    }
+    // alternativa quando não há 1ª tentativa: % de atrasos (data de entrega > previsão)
+    if(/entregue/i.test(d.status) && d.dataEntrega){
+      monthMapPrev[key].atrasoBase++;
+      if(d.dataEntrega.getTime() > d.dataPrevisao.getTime()) monthMapPrev[key].atrasoLate++;
     }
   });
   const monthKeysPrev = Object.keys(monthMapPrev).sort().filter(k => k <= nowKey);
@@ -587,7 +603,11 @@ function buildReport(data){
   const monthExtravioPct = monthKeysPrev.map(k => monthMapPrev[k].count ? Math.round(monthMapPrev[k].extravio/monthMapPrev[k].count*1000)/10 : 0);
   const monthDevolucaoPct = monthKeysPrev.map(k => monthMapPrev[k].count ? Math.round(monthMapPrev[k].devolucao/monthMapPrev[k].count*1000)/10 : 0);
   const monthOtdaPct = monthKeysPrev.map(k => monthMapPrev[k].otdaBase ? Math.round(monthMapPrev[k].otdaOnTime/monthMapPrev[k].otdaBase*1000)/10 : null);
+  const monthAtrasoPct = monthKeysPrev.map(k => monthMapPrev[k].atrasoBase ? Math.round(monthMapPrev[k].atrasoLate/monthMapPrev[k].atrasoBase*1000)/10 : null);
   const hasOtdaData = data.some(d => /entregue/i.test(d.status) && d.dataPrimeiraTentativa && d.dataPrevisao);
+  const atrasoRows = data.filter(d => /entregue/i.test(d.status) && d.dataEntrega && d.dataPrevisao);
+  const atrasoLateTotal = atrasoRows.filter(d => d.dataEntrega.getTime() > d.dataPrevisao.getTime()).length;
+  const otdaMode = hasOtdaData ? 'otda' : (atrasoRows.length ? 'atraso' : 'none');
 
   /* --- status-based rates --- */
   const total = data.length;
@@ -632,7 +652,7 @@ function buildReport(data){
   renderModalChart(modalEntries, total);
   renderRegionChart(regionEntries, total);
   renderIssuesChart(monthLabelsPrev, monthExtravioPct, monthDevolucaoPct, monthExtravioQty, monthDevolucaoQty);
-  renderOtdaChart(monthLabelsPrev, monthOtdaPct, hasOtdaData);
+  renderOtdaChart(monthLabelsPrev, otdaMode==='atraso' ? monthAtrasoPct : monthOtdaPct, otdaMode, {late:atrasoLateTotal, base:atrasoRows.length});
 }
 
 /* ===================== CHARTS ===================== */
@@ -751,19 +771,29 @@ function renderIssuesChart(labels, extravioPct, devolucaoPct, extravioQty, devol
     }
   });
 }
-function renderOtdaChart(labels, otdaPct, hasOtdaData){
+function renderOtdaChart(labels, pct, mode, tot){
   if(chartOtdaRef) chartOtdaRef.destroy();
   const ctx = document.getElementById('chartOtda').getContext('2d');
-  const issuesNote = document.getElementById('issuesNote');
-  if(issuesNote) issuesNote.style.display = hasOtdaData ? 'none' : 'block';
+  const note = document.getElementById('issuesNote');
+  const isAtraso = mode==='atraso';
+  document.getElementById('otdaTitle').textContent = isAtraso ? '% de atrasos por mês' : 'OTDA por mês';
+  document.getElementById('otdaHint').textContent = isAtraso
+    ? 'Base: mês da previsão de entrega — % das encomendas entregues após a data prevista (sem 1ª tentativa na base, OTDA não calculado) · Geral: '
+      + fmtPct(tot.base ? tot.late/tot.base*100 : 0)+' ('+fmtInt(tot.late)+' de '+fmtInt(tot.base)+' entregues)'
+    : 'Base: mês da previsão de entrega — % das encomendas entregues com 1ª tentativa dentro do prazo';
+  if(note){
+    note.textContent = 'Não foi possível calcular o OTDA nem a % de atrasos: o arquivo não tem previsão de entrega e/ou data de entrega / 1ª tentativa.';
+    note.style.display = mode==='none' ? 'block' : 'none';
+  }
+  const c = isAtraso ? {line:'#d64550', fill:'rgba(214,69,80,0.08)', text:'#a8222d'} : {line:'#1e9e6b', fill:'rgba(30,158,107,0.08)', text:'#12704b'};
   chartOtdaRef = new Chart(ctx, {
     type:'line',
     data:{
       labels,
       datasets:[
-        { label:'% OTDA', data:otdaPct, borderColor:'#1e9e6b', backgroundColor:'#1e9e6b', tension:.35, pointRadius:3.5, borderWidth:2.5, spanGaps:true, fill:{ target:'origin', above:'rgba(30,158,107,0.08)' },
-          datalabels:Object.assign({ display:true, align:'top', offset:8, color:'#12704b', font:{weight:800, size:10.5},
-            borderColor:'#1e9e6b', borderWidth:1,
+        { label: isAtraso ? '% de atrasos' : '% OTDA', data:pct, borderColor:c.line, backgroundColor:c.line, tension:.35, pointRadius:3.5, borderWidth:2.5, spanGaps:true, fill:{ target:'origin', above:c.fill },
+          datalabels:Object.assign({ display:true, align:'top', offset:8, color:c.text, font:{weight:800, size:10.5},
+            borderColor:c.line, borderWidth:1,
             formatter:v=> v===null ? '' : v+'%' }, LABEL_BG) }
       ]
     },
@@ -775,7 +805,8 @@ function renderOtdaChart(labels, otdaPct, hasOtdaData){
         datalabels:{ display:false }
       },
       scales:{
-        y:{ grid:{color:'#eef0fb'}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a', callback:v=>v+'%'}, beginAtZero:true, suggestedMax:100 },
+        y:Object.assign({ grid:{color:'#eef0fb'}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a', callback:v=>v+'%'}, beginAtZero:true },
+          isAtraso ? { grace:'25%' } : { suggestedMax:100 }),
         x:{ grid:{display:false}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a'} }
       }
     }
