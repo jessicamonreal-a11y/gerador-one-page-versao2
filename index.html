@@ -722,7 +722,7 @@ function renderRegionChart(entries, total){
     data:{ labels: entries.map(e=>e[0]), datasets:[{ data: entries.map(e=>e[1]), backgroundColor: colors, borderRadius:6, barThickness:20 }] },
     options:{
       indexAxis:'y', responsive:true, maintainAspectRatio:false,
-      layout:{ padding:{ right:70 } },
+      layout:{ padding:{ right:20 } },
       plugins:{
         legend:{display:false},
         datalabels:{
@@ -731,7 +731,7 @@ function renderRegionChart(entries, total){
         }
       },
       scales:{
-        x:{ grid:{color:'#eef0fb'}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a'} },
+        x:{ max:Math.ceil(Math.max(...entries.map(e=>e[1]))*1.9), grid:{color:'#eef0fb'}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a', maxRotation:0, maxTicksLimit:4} },
         y:{ grid:{display:false}, ticks:{font:{size:11.5, weight:600}, color:'#1b1d3a'} }
       }
     }
@@ -739,14 +739,17 @@ function renderRegionChart(entries, total){
 }
 function renderIssuesChart(labels, extravioPct, devolucaoPct, extravioQty, devolucaoQty){
   if(chartIssuesRef) chartIssuesRef.destroy();
+  // a linha mais alta em cada mês recebe o rótulo por cima e a mais baixa por baixo (evita sobreposição)
+  const extIsHigher = i => extravioPct[i] > devolucaoPct[i];
+  const yMaxData = Math.max(0.1, ...extravioPct, ...devolucaoPct);
   const ctx = document.getElementById('chartIssues').getContext('2d');
   const datasets = [
     { label:'Extravio (% e pacotes)', data:extravioPct, borderColor:'#d64550', backgroundColor:'#d64550', tension:.35, pointRadius:3.5, borderWidth:2.5,
-      datalabels:Object.assign({ display:true, align:'top', offset:6, color:'#a8222d', font:{weight:800, size:10.5},
+      datalabels:Object.assign({ display:true, align:c=> extIsHigher(c.dataIndex) ? 'top' : 'bottom', offset:8, color:'#a8222d', font:{weight:800, size:10.5},
         borderColor:'#d64550', borderWidth:1,
         formatter:(v,c)=> v+'% ('+extravioQty[c.dataIndex]+')' }, LABEL_BG) },
     { label:'Devolução (% e pacotes)', data:devolucaoPct, borderColor:'#e0862c', backgroundColor:'#e0862c', tension:.35, pointRadius:3.5, borderWidth:2.5,
-      datalabels:Object.assign({ display:true, align:'bottom', offset:6, color:'#a35a0c', font:{weight:800, size:10.5},
+      datalabels:Object.assign({ display:true, align:c=> extIsHigher(c.dataIndex) ? 'bottom' : 'top', offset:8, color:'#a35a0c', font:{weight:800, size:10.5},
         borderColor:'#e0862c', borderWidth:1,
         formatter:(v,c)=> v+'% ('+devolucaoQty[c.dataIndex]+')' }, LABEL_BG) }
   ];
@@ -755,7 +758,7 @@ function renderIssuesChart(labels, extravioPct, devolucaoPct, extravioQty, devol
     data:{ labels, datasets },
     options:{
       responsive:true, maintainAspectRatio:false,
-      layout:{ padding:{ top:26, bottom:26, left:10, right:30 } },
+      layout:{ padding:{ top:30, bottom:30, left:10, right:30 } },
       plugins:{
         legend:{ position:'bottom', labels:{ boxWidth:10, font:{size:11, weight:600}, color:'#1b1d3a' } },
         datalabels:{ display:false },
@@ -765,8 +768,8 @@ function renderIssuesChart(labels, extravioPct, devolucaoPct, extravioQty, devol
         } } }
       },
       scales:{
-        y:{ grid:{color:'#eef0fb'}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a', callback:v=>v+'%'}, beginAtZero:true, grace:'15%' },
-        x:{ grid:{display:false}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a'} }
+        y:{ suggestedMin:-yMaxData*0.45, grid:{color:c=> c.tick && c.tick.value<0 ? 'transparent' : '#eef0fb'}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a', callback:v=> v<0 ? '' : v+'%'}, beginAtZero:true, grace:'25%' },
+        x:{ offset:true, grid:{display:false}, ticks:{font:{size:10.5, weight:600}, color:'#1b1d3a'} }
       }
     }
   });
